@@ -1,10 +1,10 @@
 // Vistas de análisis: Dashboard, Tabla (Gasto anual), Histórico, Préstamos, Extra
-import { Store } from './store.js?v=1.7.0';
-import * as C from './calc.js?v=1.7.0';
+import { Store } from './store.js?v=1.7.3';
+import * as C from './calc.js?v=1.7.3';
 import { $, $$, esc, eur, eur0, pct, fecha, cls, css, makeChart, axisEur, compactEur, donutCard, modal, toast, confirmDlg,
-  showEur, showPct, fmtMode, dispPicker, bindPickers, MASK } from './ui.js?v=1.7.0';
-import { colorGrupo, colorSub, colorOtros, familia, tint, fixed, alpha } from './colors.js?v=1.7.0';
-import { leerHoja, parseCuadro } from './importer.js?v=1.7.0';
+  showEur, showPct, fmtMode, dispPicker, bindPickers, MASK } from './ui.js?v=1.7.3';
+import { colorGrupo, colorSub, colorOtros, familia, tint, fixed, alpha } from './colors.js?v=1.7.3';
+import { leerHoja, parseCuadro } from './importer.js?v=1.7.3';
 
 const D = () => Store.data;
 const neg = (v) => -(v || 0);
@@ -185,54 +185,37 @@ function fixCenter(card, ingreso, m) {
 const sw = (n, c) => `<span class="chip" style="cursor:default"><span class="sw" style="background:${c}"></span>${n}</span>`;
 
 /* ---------- Regla 50/30/20: teórico frente a real ---------- */
-const EST = { ok: ['✓', 'Bien'], ojo: ['!', 'Cerca del límite'], mal: ['✕', 'Superado'], nd: ['–', 'Sin ingresos'] };
+const EST = { ok: ['✓', 'dentro del límite'], ojo: ['!', 'cerca del límite'], mal: ['✕', 'fuera del límite'], nd: ['–', 'sin ingresos en el periodo'] };
 function pintarRegla(host, ctx, y, sm, per) {
-  const st = ctx.state, m = ctx.mode('regla'); const todos = [...Array(12).keys()].map(i => i + 1);
-  const R = C.regla(D(), y, sm ? [sm] : todos); const { cfg } = R;
-  const colr = { N: css('--s7'), D: css('--s5'), INV: colorGrupo('PRE'), AHO: fixed('AHORRO') };
-  const val = (v, p) => [showEur(m) ? eur(v) : '', showPct(m) && p != null ? pct(p) : ''].filter(Boolean).join(' · ') || MASK;
-  const dif = (v) => showEur(m) ? eur(Math.abs(v)) : showPct(m) && R.ingreso ? pct(Math.abs(v) / R.ingreso) + ' del ingreso' : '';
-  const estTxt = (f) => f.k === 'A' && f.estado === 'mal' ? 'No llegas' : f.k === 'A' && f.estado === 'ojo' ? 'Justo' : EST[f.estado][1];
-  const pill = (f) => `<span class="est ${f.estado}"><b>${EST[f.estado][0]}</b> ${estTxt(f)}</span>`;
+  const m = ctx.mode('regla'); const todos = [...Array(12).keys()].map(i => i + 1);
+  const R = C.regla(D(), y, sm ? [sm] : todos); const { cfg } = R; const hayIng = R.ingreso > 0;
+  const colr = { N: colorGrupo('GMF'), D: colorGrupo('EFE'), INV: colorGrupo('PRE'), AHO: fixed('AHORRO') };
+  const pIng = (v) => hayIng ? v / R.ingreso : null;
+  // Importe y % en dos trozos: en PC van seguidos y en móvil uno debajo del otro
+  const val = (v, p) => { const e = showEur(m) ? `<span>${eur(v)}</span>` : '', q = showPct(m) && p != null ? `<span>${pct(p)}</span>` : ''; return e + q || MASK; };
   const frase = (f) => {
-    if (f.estado === 'nd') return 'Sin ingresos en este periodo no hay límite que comparar';
-    const d = f.k === 'A' ? f.real - f.lim : f.lim - f.real; const x = dif(d);
-    return f.k === 'A' ? (d < 0 ? `Te faltan ${x} para el ${f.obj} %` : `Superas el objetivo en ${x}`) : (d < 0 ? `Te has pasado ${x}` : `Te quedan ${x}`);
+    if (f.estado === 'nd') return 'Sin ingresos';
+    const d = f.k === 'A' ? f.real - f.lim : f.lim - f.real;
+    const x = showEur(m) ? eur(Math.abs(d)) : showPct(m) ? pct(Math.abs(d) / R.ingreso) : ''; if (!x) return '';
+    return `${f.k === 'A' ? (d < 0 ? 'Te faltan' : 'Superas en') : (d < 0 ? 'Te pasas' : 'Te quedan')} <b class="num">${x}</b>`;
   };
-  const w = (v) => R.ingreso > 0 ? Math.max(0, Math.min(100, v / R.ingreso * 100)) : 0;
-  const detalle = (k) => {
-    const rows = R.det[k].map((d, i) => `<button class="r5-sub" data-b="${k}" data-i="${i}"><span>${esc(d.sub)}</span><span class="num ${d.v < -0.004 ? 'pos' : ''}">${val(d.v, R.ingreso > 0 ? d.v / R.ingreso : null)}</span></button>`).join('');
-    return rows || '<p class="small muted" style="margin:6px 0">Sin movimientos</p>';
+  const w = (v) => hayIng ? Math.max(0, Math.min(100, v / R.ingreso * 100)) : 0;
+  const parte = (c, n, v) => `<div><span class="n"><i style="background:${c}"></i>${n}</span><b class="num ${v < 0 ? 'neg' : ''}">${val(v, pIng(v))}</b></div>`;
+  const reparto = parte(colr.INV, 'Inversión', R.inversion) + parte(colr.AHO, 'Ahorro', R.sobrante);
+  const tarjeta = (f) => {
+    const k = f.k, inv = w(Math.min(R.inversion, R.sobrante < 0 ? f.real : R.inversion));
+    const seg = k === 'A' ? `<i style="--p:${inv};background:${colr.INV}"></i><i style="--p:${Math.min(w(R.sobrante), 100 - inv)};background:${colr.AHO}"></i>` : `<i style="--p:${w(f.real)};background:${colr[k]}"></i>`;
+    return `<div class="r5-row"><h3>${C.BLOQUES[k]}</h3>
+      <span class="r5-lim num" title="${k === 'A' ? 'Teórico (mínimo)' : 'Teórico (máximo)'}"><span><em>${k === 'A' ? 'mín.' : 'máx.'} </em>${f.obj} %</span>${showEur(m) && hayIng ? `<span>${eur0(f.lim)}</span>` : ''}</span>
+      <span class="est ${f.estado}" role="img" aria-label="${C.BLOQUES[k]}: ${EST[f.estado][1]}" title="${EST[f.estado][1]}">${EST[f.estado][0]}</span>
+      <div class="r5-bar" role="img" aria-label="${f.p == null ? 'Sin datos' : pct(f.p)} real frente a ${f.obj} % teórico" style="--o:${f.obj}"><div class="fill">${seg}</div><span class="mark"></span></div>
+      <div class="r5-real num" title="Real">${val(f.real, f.p)}</div><div class="r5-msg">${frase(f)}</div>
+      ${k === 'A' ? `<div class="r5-ia">${reparto}</div>` : ''}</div>`;
   };
-  const fila = (f) => {
-    const k = f.k, seg = k === 'A'
-      ? `<i style="width:${w(Math.min(R.inversion, R.sobrante < 0 ? f.real : R.inversion))}%;background:${colr.INV}"></i><i style="width:${Math.min(w(R.sobrante), 100 - w(R.inversion))}%;background:${colr.AHO}"></i>`
-      : `<i style="width:${w(f.real)}%;background:${colr[k]}"></i>`;
-    return `<div class="r5-row ${f.estado}"><div class="r5-top"><b>${C.BLOQUES[k]}</b>${pill(f)}</div>
-      <div class="r5-bar" role="img" aria-label="${C.BLOQUES[k]}: ${f.p == null ? 'sin datos' : pct(f.p)} real frente a ${f.obj} % teórico"><div class="fill">${seg}</div><span class="mark" style="left:${f.obj}%"></span></div>
-      <div class="r5-num"><div><small>Real</small><span class="num">${val(f.real, f.p)}</span></div><div><small>${k === 'A' ? 'Teórico (mínimo)' : 'Teórico (máximo)'}</small><span class="num">${val(f.lim, f.obj / 100)}</span></div></div>
-      ${k === 'A' ? `<div class="r5-ia"><span><i style="background:${colr.INV}"></i>Inversión (Preahorro) <b class="num">${val(R.inversion, R.ingreso > 0 ? R.inversion / R.ingreso : null)}</b></span><span><i style="background:${colr.AHO}"></i>Ahorro (sobrante) <b class="num ${R.sobrante < 0 ? 'neg' : ''}">${val(R.sobrante, R.ingreso > 0 ? R.sobrante / R.ingreso : null)}</b></span></div>` : ''}
-      <p class="r5-msg">${frase(f)}</p>${k === 'A' && R.ingreso > 0 && R.sobrante < -0.004 ? '<p class="r5-msg">El sobrante es negativo: entre gastos e inversión salió más dinero del que entró.</p>' : ''}
-      <details data-k="${k}" ${st.r5open?.[k] ? 'open' : ''}><summary>Ver subgrupos</summary>${detalle(k)}</details></div>`;
-  };
-  const F = [R.N, R.D, R.A]; const mal = F.filter(f => f.estado === 'mal'), ojo = F.filter(f => f.estado === 'ojo');
-  const quien = sm ? `En ${C.MESES[sm - 1]} de ${y}` : `En el acumulado de ${y}`;
-  const aviso = !R.hay ? ['nd', 'Sin movimientos en este periodo.'] : !(R.ingreso > 0) ? ['nd', `${quien} no hay ingresos registrados, así que no se pueden calcular los límites.`]
-    : mal.length || ojo.length ? [mal.length ? 'mal' : 'ojo', `${quien}: ` + [...mal, ...ojo].map(f => `<b>${C.BLOQUES[f.k]}</b>, ${f.estado === 'ojo' ? (f.k === 'A' ? 'justo por encima del mínimo' : `por encima del ${cfg.aviso} % de su límite`) : frase(f).replace(/^./, c => c.toLowerCase())}`).join(' · ')]
-      : ['ok', `${quien} cumples los tres objetivos.`];
-  const extra = [Math.abs(R.sinAsignar) > 0.004 || R.det['?'].length ? `⚠️ Subgrupos sin asignar a un bloque: ${R.det['?'].map(d => esc(d.sub)).join(', ')}. Asígnalos en Ajustes → Regla ${cfg.obj.N}/${cfg.obj.D}/${cfg.obj.A}.` : '', R.det.X.length ? `No contado en ningún bloque: ${showEur(m) ? eur(R.noContar) : R.det.X.map(d => esc(d.sub)).join(', ')}.` : ''].filter(Boolean);
-  const celda = (f) => `<td class="c-${f.estado}">${f.p == null ? '–' : showPct(m) || !showEur(m) ? (m === 'none' ? EST[f.estado][0] : `${EST[f.estado][0]} ${pct(f.p)}`) : `${EST[f.estado][0]} ${eur0(f.real)}`}</td>`;
-  const filasMes = todos.map(n => ({ n, r: C.regla(D(), y, [n]) })).filter(x => x.r.hay);
-  host.innerHTML = `${head(`Regla ${cfg.obj.N} / ${cfg.obj.D} / ${cfg.obj.A} · ${per}`, `Teórico frente a real, sobre ${showEur(m) ? `un ingreso de ${eur(R.ingreso)}` : 'tu ingreso'} · la línea vertical marca el objetivo`, 'regla', ctx)}
-    <div class="r5-aviso ${aviso[0]}" role="status">${aviso[1]}</div>
-    <div class="r5-grid">${F.map(fila).join('')}</div>
-    ${extra.map(t => `<p class="small ink2" style="margin:10px 0 0">${t}</p>`).join('')}
-    ${filasMes.length ? `<details class="r5-meses" data-k="M" ${st.r5open?.M ?? true ? 'open' : ''}><summary>Mes a mes · ${y}</summary><div class="table-wrap" style="max-height:none"><table class="fin num"><thead><tr><th>Mes</th><th>Necesidades</th><th>Deseos</th><th>Ahorro e inv.</th></tr></thead><tbody>
-      ${filasMes.map(({ n, r }) => `<tr data-m="${n}" class="${sm === n ? 'sel' : ''}"><td>${C.MESES_C[n - 1]}</td>${celda(r.N)}${celda(r.D)}${celda(r.A)}</tr>`).join('')}</tbody></table></div>
-      <p class="small muted" style="margin:6px 2px 0">Toca un mes para verlo arriba.</p></details>` : ''}`;
-  $$('.r5-sub', host).forEach(b => b.onclick = () => { const d = R.det[b.dataset.b][+b.dataset.i]; ctx.showMovList(`${C.BLOQUES[b.dataset.b]} · ${d.sub} · ${per}`, [...d.movs]); });
-  $$('details[data-k]', host).forEach(d => d.ontoggle = () => { (st.r5open ||= {})[d.dataset.k] = d.open; });
-  $$('tr[data-m]', host).forEach(tr => tr.onclick = () => { st.dashMes = st.dashMes === +tr.dataset.m ? 0 : +tr.dataset.m; ctx.saveUi(); ctx.rerender(); });
+  const extra = [R.det['?'].length ? `⚠️ Subgrupos sin asignar a un bloque: ${R.det['?'].map(d => esc(d.sub)).join(', ')}. Asígnalos en Ajustes → Regla ${cfg.obj.N}/${cfg.obj.D}/${cfg.obj.A}.` : '', R.det.X.length ? `No contado en ningún bloque: ${showEur(m) ? eur(R.noContar) : R.det.X.map(d => esc(d.sub)).join(', ')}.` : ''].filter(Boolean);
+  host.innerHTML = `${head(`Regla ${cfg.obj.N} / ${cfg.obj.D} / ${cfg.obj.A} · ${per}`, showEur(m) ? `Sobre un ingreso de ${eur(R.ingreso)}` : 'Sobre tu ingreso', 'regla', ctx)}
+    <div class="r5-grid">${[R.N, R.D, R.A].map(tarjeta).join('')}</div>
+    ${extra.map(t => `<p class="small ink2" style="margin:10px 0 0">${t}</p>`).join('')}`;
 }
 
 /* ======================= TABLA (GASTO ANUAL) ======================= */
@@ -268,14 +251,14 @@ export function renderTabla(main, ctx) {
   if (!years.length) return sinDatos(main);
   if (!years.includes(st.year)) st.year = years[years.length - 1];
   const cube = C.cubo(D());
-  main.innerHTML = `<div class="toolbar"><div class="seg"><button data-v="anual" class="${st.tabla === 'anual' ? 'on' : ''}">Visualización anual</button><button data-v="comp" class="${st.tabla === 'comp' ? 'on' : ''}">Comparativa</button></div>
-    <span class="grow"></span><label class="chip ${st.ocultarVacias ? 'on' : ''}" id="tgVac">Ocultar filas vacías</label>${dispPicker('tabla', ctx)}</div><div id="tblCtl"></div><div id="tblHost"></div>`;
+  main.innerHTML = `<div class="toolbar"><div class="seg"><button data-v="anual" class="${st.tabla === 'anual' ? 'on' : ''}">Visualización anual</button><button data-v="comp" class="${st.tabla === 'comp' ? 'on' : ''}">Comparativa</button><button data-v="regla" class="${st.tabla === 'regla' ? 'on' : ''}">Regla 50/30/20</button></div>
+    <span class="grow"></span><label class="chip ${st.ocultarVacias ? 'on' : ''} ${st.tabla === 'regla' ? 'hidden' : ''}" id="tgVac">Ocultar filas vacías</label>${dispPicker('tabla', ctx)}</div><div id="tblCtl"></div><div id="tblHost"></div>`;
   $$('.seg [data-v]', main).forEach(b => b.onclick = () => { st.tabla = b.dataset.v; ctx.rerender(); });
   $('#tgVac', main).onclick = () => { st.ocultarVacias = !st.ocultarVacias; ctx.rerender(); };
   bindPickers(main, ctx);
   const ctl = $('#tblCtl', main);
 
-  if (st.tabla === 'anual') {
+  if (st.tabla !== 'comp') {
     const y = st.year; const conDatos = Object.keys(cube[y] || {}).map(Number);
     if (!st.meses || st.mesesYear !== y) { st.meses = conDatos.length ? [...conDatos].sort((a, b) => a - b) : [1]; st.mesesYear = y; }
     ctl.innerHTML = `<div class="toolbar"><label class="ink2 small">Año</label>${yearSelect(years, y)}<button class="btn ghost" id="mAll">Todos</button><button class="btn ghost" id="mData">Con datos</button></div>
@@ -284,6 +267,7 @@ export function renderTabla(main, ctx) {
     $('#mAll', ctl).onclick = () => { st.meses = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]; ctx.rerender(); };
     $('#mData', ctl).onclick = () => { st.meses = conDatos.sort((a, b) => a - b); ctx.rerender(); };
     $$('[data-m]', ctl).forEach(b => b.onclick = () => { const m = +b.dataset.m; st.meses = st.meses.includes(m) ? st.meses.filter(x => x !== m) : [...st.meses, m].sort((a, b) => a - b); ctx.rerender(); });
+    if (st.tabla === 'regla') return tablaRegla($('#tblHost', main), y, st.meses, ctx);
     const cols = st.meses.map(m => ({ h: `${C.MESES_C[m - 1]} ${String(y).slice(2)}`, x: C.metricasMes(cube, y, m), y, m }));
     const all12 = [...Array(12).keys()].map(i => C.metricasMes(cube, y, i + 1));
     tabla($('#tblHost', main), cols, { total: true, prom: true, all12, ctx });
@@ -297,6 +281,30 @@ export function renderTabla(main, ctx) {
     const cols = ys.map(yy => ({ h: st.compMes ? `${C.MESES_C[st.compMes - 1]} ${yy}` : `${yy}`, x: st.compMes ? C.metricasMes(cube, yy, st.compMes) : agregadoComoMes(cube, yy), y: yy, m: st.compMes || null }));
     tabla($('#tblHost', main), cols, { diff: cols.length >= 2, ctx });
   }
+}
+/** Regla 50/30/20 mes a mes: meses en columnas y bloques en filas; en rojo lo que no cumple el límite. */
+function tablaRegla(host, y, meses, ctx) {
+  if (!meses.length) { host.innerHTML = '<div class="card empty">Selecciona al menos un mes.</div>'; return; }
+  const m = ctx.mode('tabla');
+  const cols = meses.map(n => ({ h: `${C.MESES_C[n - 1]} ${String(y).slice(2)}`, r: C.regla(D(), y, [n]) }));
+  const { obj } = cols[0].r.cfg; const col = { N: colorGrupo('GMF'), D: colorGrupo('EFE'), A: colorGrupo('PRE') };
+  // Desglose de Ahorro e inversión: sin límite propio, así que nunca va en rojo
+  const sub = (n, k, color) => `<tr class="sub"><td style="box-shadow:inset 5px 0 0 ${color}">${n}</td>${cols.map((c, i) => {
+    const v = c.r[k], p0 = c.r.ingreso > 0 ? v / c.r.ingreso : null, vacio = !c.r.hay || Math.abs(v) < 0.005;
+    const e = showEur(m) ? eur(v) : '', p = showPct(m) && p0 != null ? pct(p0) : '';
+    return `<td class="${vacio ? 'zero' : ''}" ${k === 'inversion' ? `data-k="A" data-i="${i}"` : ''}>${vacio ? '–' : m === 'none' ? '•' : e && p ? `${e}<span class="pct">${p}</span>` : e || p || '–'}</td>`;
+  }).join('')}</tr>`;
+  const celda = (c, k, i) => {
+    const f = c.r[k], vacio = !c.r.hay || (f.p == null && Math.abs(f.real) < 0.005); const mal = f.estado === 'mal';
+    const e = showEur(m) ? eur(f.real) : '', p = showPct(m) && f.p != null ? pct(f.p) : '';
+    const txt = vacio ? '–' : m === 'none' ? '•' : e && p ? `${e}<span class="pct">${p}</span>` : e || p || '–';
+    return `<td class="${mal ? 'bad' : vacio ? 'zero' : ''}" data-k="${k}" data-i="${i}" ${mal ? `title="${k === 'A' ? 'No llega al mínimo' : 'Supera el máximo'} del ${obj[k]} %"` : ''}>${txt}</td>`;
+  };
+  host.innerHTML = `<div class="table-wrap"><table class="fin num tregla"><thead><tr><th>Concepto</th>${cols.map(c => `<th>${c.h}</th>`).join('')}</tr></thead><tbody>
+    ${['N', 'D', 'A'].map(k => `<tr><td style="background:${tint(col[k], 26)};box-shadow:inset 5px 0 0 ${col[k]}"><b>${C.BLOQUES[k]}</b><span class="pct">${k === 'A' ? 'mín.' : 'máx.'} ${obj[k]} %</span></td>${cols.map((c, i) => celda(c, k, i)).join('')}</tr>`).join('')}
+    ${sub('Inversión', 'inversion', colorGrupo('PRE'))}${sub('Ahorro', 'sobrante', fixed('AHORRO'))}
+    </tbody></table></div><p class="small muted" style="margin:8px 4px">% sobre el ingreso (Salario + Dinero extra) de cada columna. En rojo: Necesidades o Deseos por encima de su máximo, o Ahorro e inversión por debajo de su mínimo. Inversión = Preahorro; Ahorro = lo que sobra en cuenta. Toca una celda para ver sus movimientos (Ahorro no tiene: es un cálculo).</p>`;
+  $$('td[data-k]', host).forEach(td => td.onclick = () => { const c = cols[+td.dataset.i], k = td.dataset.k; ctx.showMovList(`${C.BLOQUES[k]} · ${c.h}`, c.r.det[k].flatMap(d => d.movs)); });
 }
 function agregadoComoMes(cube, y) { const a = C.metricasAnio(cube, y); return { ...a, raw: a.sub }; }
 
