@@ -1,9 +1,9 @@
-import { Store, emptyData } from './store.js?v=1.6.0';
-import * as C from './calc.js?v=1.6.0';
-import { $, $$, esc, eur, fecha, cls, toast, modal, confirmDlg, choiceDlg, download, destroyCharts, chartDefaults, MODOS } from './ui.js?v=1.6.0';
-import { colorSub, familia, tint } from './colors.js?v=1.6.0';
-import { renderDashboard, renderTabla, renderHistorico, renderPrestamos, renderExtra } from './views.js?v=1.6.0';
-import { leerHoja, parseExtracto } from './importer.js?v=1.6.0';
+import { Store, emptyData } from './store.js?v=1.7.0';
+import * as C from './calc.js?v=1.7.0';
+import { $, $$, esc, eur, fecha, cls, toast, modal, confirmDlg, choiceDlg, download, destroyCharts, chartDefaults, MODOS } from './ui.js?v=1.7.0';
+import { colorSub, familia, tint } from './colors.js?v=1.7.0';
+import { renderDashboard, renderTabla, renderHistorico, renderPrestamos, renderExtra } from './views.js?v=1.7.0';
+import { leerHoja, parseExtracto } from './importer.js?v=1.7.0';
 
 const D = () => Store.data;
 const ICON = {
@@ -212,6 +212,9 @@ function mesSelect(attrs, value, refAnio) {
   return `<select ${attrs}>${opts}</select>`;
 }
 const impDiv = (m) => `${(m.importe || 0).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${esc(m.divisa || 'EUR')}`;
+/** Partes de un movimiento dividido, en orden. */
+const partesDe = (m) => m.splitId ? D().movimientos.filter(x => x.splitId === m.splitId) : [];
+const tagDiv = (m) => { if (!m.splitId) return ''; const p = partesDe(m); return `<span class="tag acc" title="Parte de un movimiento dividido">✂︎ ${p.findIndex(x => x.id === m.id) + 1}/${p.length} de ${impDiv({ ...m, importe: m.splitTotal })}</span>`; };
 function movCard(m, rep, extra = '') {
   const fc = m.subgrupo ? colorSub(D(), m.subgrupo) : 'var(--warn)';
   const se = m.grupo === 'SE';
@@ -219,7 +222,7 @@ function movCard(m, rep, extra = '') {
     <div class="r1"><span class="imp num ${se ? '' : cls(m.importe)}">${impDiv(m)}</span><span class="c2 ${m.concepto2 ? '' : 'muted'}">${esc(m.concepto2 || 'Sin concepto 2')}</span></div>
     <div class="r2">${m.mes && m.anio ? `<span class="tag">${mesCorto(m.anio, m.mes)}</span>` : '<span class="tag warn">Sin mes</span>'}
       ${m.subgrupo ? `<span class="tag" style="background:${tint(fc, 22)}"><span class="sw" style="background:${fc}"></span>${esc(C.GRUPOS[m.grupo] || '')} › ${esc(m.subgrupo)}</span>` : '<span class="tag warn">Sin clasificar</span>'}
-      ${rep.has(m.id) ? '<span class="tag bad">R · posible repetido</span>' : ''}</div>
+      ${tagDiv(m)}${m.bloque ? `<span class="tag" title="Bloque 50/30/20 elegido a mano">${C.BLOQUES[m.bloque]}</span>` : ''}${rep.has(m.id) ? '<span class="tag bad">R · posible repetido</span>' : ''}</div>
     <div class="r3">${fecha(m.fecha)} · ${esc(m.concepto)}${m.movimiento ? ' · ' + esc(m.movimiento) : ''}</div></div>`;
 }
 
@@ -269,41 +272,156 @@ function showMovList(title, movs) {
 
 const newId = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
+/* ---------- Dividir un movimiento en varias partes ---------- */
+const mmDe = (m) => m.anio && m.mes ? `${m.anio}-${String(m.mes).padStart(2, '0')}` : '';
+/** Editor de partes, compartido por la importación y por los movimientos guardados.
+ *  Los importes se escriben sin signo: el signo es siempre el del movimiento original. */
+function editorPartes(host, { mov, partes, onChange }) {
+  const sg = mov.importe < 0 ? -1 : 1, total = Math.round(Math.abs(mov.importe) * 100);
+  const cts = (v) => { const n = parseFloat(String(v).replace(',', '.')); return isFinite(n) ? Math.round(n * 100) : 0; };
+  const txt = (c) => (c / 100).toFixed(2); const ver = (c) => impDiv({ importe: c / 100, divisa: mov.divisa });
+  let L = partes.map(p => ({ ...p })); let marcar = false;
+  const suma = (salvo) => L.reduce((s, p) => s + (p === salvo ? 0 : cts(p.imp)), 0);
+  const pie = () => {
+    const d = total - suma(); const el = $('.sp-pie', host);
+    el.className = 'sp-pie ' + (d === 0 ? 'ok' : 'bad');
+    el.innerHTML = d === 0 ? `✓ Las partes suman ${ver(total)}` : d > 0 ? `Faltan <b>${ver(d)}</b> por repartir de ${ver(total)}` : `Te pasas <b>${ver(-d)}</b> de ${ver(total)}`;
+  };
+  const revisar = () => {
+    let malas = 0;
+    $$('.sp-parte', host).forEach((el, i) => {
+      const p = L[i], f = { imp: cts(p.imp) <= 0, c2: !p.c2.trim(), sg: !p.sub, mm: !p.mm };
+      Object.entries(f).forEach(([k, v]) => $('.sp-' + k, el).classList.toggle('campo-falta', marcar && v));
+      if (Object.values(f).some(Boolean)) malas++;
+    });
+    return { malas, cuadra: suma() === total };
+  };
+  const cambio = () => { pie(); if (marcar) revisar(); onChange && onChange(); };
+  const pintar = () => {
+    host.innerHTML = `<div class="sp">${L.map((p, i) => `<div class="sp-parte" data-p="${i}"><div class="sp-l1"><b>Parte ${i + 1}</b><label>${sg < 0 ? '−' : '+'}<input type="number" inputmode="decimal" min="0" step="0.01" class="sp-imp" value="${esc(p.imp)}" aria-label="Importe de la parte ${i + 1}"></label><button type="button" class="chip sp-resto" title="Poner aquí lo que falta por repartir">= resto</button>${L.length > 2 ? '<button type="button" class="chip sp-del" aria-label="Quitar parte">✕</button>' : ''}</div>
+      <input type="text" class="sp-c2" placeholder="Concepto 2 (de dónde viene)" value="${esc(p.c2)}" aria-label="Concepto 2 de la parte ${i + 1}">
+      <div class="sp-l3">${subgrupoSelect('', p.sub).replace('<select id=""', `<select class="sp-sg" aria-label="Grupo y subgrupo de la parte ${i + 1}"`)}${mesSelect('class="sp-mm" aria-label="Año Mes"', p.mm, +(mov.fecha || '').slice(0, 4))}</div></div>`).join('')}
+      <div class="sp-fin"><button type="button" class="chip sp-add">＋ Añadir parte</button><span class="sp-pie"></span></div></div>`;
+    $$('.sp-parte', host).forEach((el, i) => {
+      const p = L[i];
+      $('.sp-imp', el).oninput = (e) => {
+        p.imp = e.target.value; p.auto = false;
+        const a = L.findLastIndex(x => x.auto);       // la última parte sin tocar recoge el resto
+        if (a >= 0) { const r = total - suma(L[a]); L[a].imp = r > 0 ? txt(r) : ''; $$('.sp-imp', host)[a].value = L[a].imp; }
+        cambio();
+      };
+      $('.sp-c2', el).oninput = (e) => { p.c2 = e.target.value; cambio(); };
+      $('.sp-sg', el).onchange = (e) => { p.sub = e.target.value; cambio(); };
+      $('.sp-mm', el).onchange = (e) => { p.mm = e.target.value; cambio(); };
+      $('.sp-resto', el).onclick = () => { const r = total - suma(p); p.imp = r > 0 ? txt(r) : ''; p.auto = false; $('.sp-imp', el).value = p.imp; cambio(); };
+      $('.sp-del', el) && ($('.sp-del', el).onclick = () => { L.splice(i, 1); pintar(); cambio(); });
+    });
+    $('.sp-add', host).onclick = () => {
+      const r = total - suma(); L.forEach(x => { x.auto = false; });
+      L.push({ imp: r > 0 ? txt(r) : '', c2: '', sub: '', mm: L[L.length - 1].mm, auto: true }); pintar(); cambio();
+    };
+    pie(); if (marcar) revisar();
+  };
+  pintar();
+  return {
+    comprobar: () => { marcar = true; return revisar(); },
+    /** Movimientos resultantes: comparten splitId y recuerdan el importe original (splitTotal). */
+    movimientos: (base) => {
+      const splitId = base.splitId || 's' + newId(); const usados = new Set();
+      return L.map((p, i) => {
+        const { bloque, ...b } = base; const id = p.id && !usados.has(p.id) ? p.id : i === 0 && !L.some(x => x.id === base.id) ? base.id : newId(); usados.add(id);
+        return { ...b, id, importe: sg * cts(p.imp) / 100, concepto2: p.c2.trim(), subgrupo: p.sub, grupo: C.grupoDeSubgrupo(D(), p.sub), anio: +p.mm.slice(0, 4), mes: +p.mm.slice(5), splitId, splitTotal: sg * total / 100, ...(p.bloque ? { bloque: p.bloque } : {}) };
+      });
+    }
+  };
+}
+/** Dos partes de partida: la primera con lo que ya hubiera puesto y la segunda con el resto. */
+const partesIniciales = (m, c2, sub, mm) => [{ id: m.id, imp: Math.abs(m.importe).toFixed(2), c2: c2 || '', sub: sub || '', mm, bloque: m.bloque }, { imp: '', c2: '', sub: '', mm, auto: true }];
+
+async function dividirMov(id) {
+  const m = D().movimientos.find(x => x.id === id); if (!m) return;
+  const ya = partesDe(m); const base = { ...m, importe: m.splitId ? m.splitTotal : m.importe };
+  await modal(`<h2>✂︎ ${ya.length ? 'Editar división' : 'Dividir movimiento'}</h2>
+    <p class="ink2" style="margin:0 0 4px"><b class="num ${cls(base.importe)}">${impDiv(base)}</b> · ${fecha(m.fecha)} · ${esc(m.concepto)}${m.movimiento ? ' · ' + esc(m.movimiento) : ''}</p>
+    <p class="small muted" style="margin:0 0 10px">Reparte el importe. Cada parte lleva su Concepto 2, su subgrupo y su mes.</p>
+    <div id="dvH"></div><p class="lock-err" id="dvE" style="min-height:0;margin:8px 0 0"></p>
+    <div class="actions">${ya.length ? '<button class="btn danger left" id="dvU">Deshacer división</button>' : ''}<button class="btn ghost" id="dvX">Cancelar</button><button class="btn primary" id="dvOk">Guardar división</button></div>`,
+    (s, close) => {
+      const err = (t) => { $('#dvE', s).textContent = t; };
+      const ed = editorPartes($('#dvH', s), { mov: base, partes: ya.length ? ya.map(p => ({ id: p.id, imp: Math.abs(p.importe).toFixed(2), c2: p.concepto2 || '', sub: p.subgrupo || '', mm: mmDe(p), bloque: p.bloque })) : partesIniciales(m, m.concepto2, m.subgrupo, mmDe(m) || (m.fecha || '').slice(0, 7)), onChange: () => err('') });
+      const cambiar = async (nuevos, motivo) => {
+        const L = D().movimientos, viejos = new Set((ya.length ? ya : [m]).map(x => x.id)); const i = L.findIndex(x => viejos.has(x.id));
+        const resto = L.filter(x => !viejos.has(x.id)); resto.splice(i, 0, ...nuevos); D().movimientos = resto;
+        await Store.commit(motivo); close();
+      };
+      $('#dvX', s).onclick = () => close();
+      $('#dvOk', s).onclick = async () => {
+        const r = ed.comprobar();
+        if (r.malas) return err('Completa los campos marcados en rojo: importe, Concepto 2, subgrupo y mes.');
+        if (!r.cuadra) return err('Las partes tienen que sumar exactamente el importe original.');
+        const n = ed.movimientos(base); await cambiar(n, 'Dividir movimiento'); toast(`Movimiento dividido en ${n.length} partes`);
+      };
+      $('#dvU', s) && ($('#dvU', s).onclick = async () => {
+        if (!(await confirmDlg('Deshacer división', `Las ${ya.length} partes se juntan en un solo movimiento de <b>${impDiv(base)}</b>, con el Concepto 2, el subgrupo y el mes de la parte 1.`, 'Deshacer', true))) return;
+        const { splitId, splitTotal, ...uno } = ya[0]; await cambiar([{ ...uno, importe: splitTotal }], 'Deshacer división'); toast('División deshecha');
+      });
+    });
+}
+
 async function editarMov(m) {
   const nuevo = !m; const rep = C.repetidos(D().movimientos);
   m = m ? { ...m } : { id: newId(), fecha: new Date().toISOString().slice(0, 10), fvalor: '', concepto: '', movimiento: '', importe: 0, divisa: 'EUR', concepto2: '', grupo: null, subgrupo: null, mes: null, anio: null, manual: true };
   await modal(`<h2>${nuevo ? 'Nuevo movimiento' : 'Movimiento'}</h2>
   ${rep.has(m.id) ? `<div class="note" style="background:var(--bad-bg);margin-bottom:10px">⚠️ Coincide en F.Valor, Concepto, Movimiento e Importe con otro movimiento. Si es un duplicado, elimínalo; si es casualidad, marca "No es repetido".<label style="display:flex;gap:8px;margin-top:8px"><input type="checkbox" id="eNR"> No es repetido</label></div>` : ''}
+  ${m.splitId ? `<div class="note" style="margin-bottom:10px">✂︎ Parte de un movimiento dividido de <b>${impDiv({ ...m, importe: m.splitTotal })}</b>. Para cambiar importes o partes, pulsa <b>Editar división</b>. La fecha, el concepto y el movimiento se cambian en todas las partes a la vez.</div>` : ''}
   <div class="form">
     <div class="row"><label>Fecha<input type="date" id="eF" value="${m.fecha || ''}"></label><label>F. Valor<input type="date" id="eFV" value="${m.fvalor || ''}"></label></div>
     <label>Concepto<input type="text" id="eC" value="${esc(m.concepto)}"></label>
     <label>Movimiento<input type="text" id="eM" value="${esc(m.movimiento)}"></label>
-    <div class="row"><label>Importe (gasto en negativo)<input type="number" step="0.01" id="eI" value="${m.importe}"></label><label>Divisa<input type="text" id="eD" value="${esc(m.divisa)}"></label></div>
+    <div class="row"><label>Importe (gasto en negativo)<input type="number" step="0.01" id="eI" value="${m.importe}" ${m.splitId ? 'readonly' : ''}></label><label>Divisa<input type="text" id="eD" value="${esc(m.divisa)}"></label></div>
     <label>Concepto 2 (tu descripción)<input type="text" id="eC2" value="${esc(m.concepto2)}" placeholder="¿De dónde viene?"></label>
     <label>Grupo › Subgrupo${subgrupoSelect('eS', m.subgrupo)}</label>
     <label>Año Mes asignado${mesSelect('id="eMM"', m.anio && m.mes ? `${m.anio}-${String(m.mes).padStart(2, '0')}` : '', +(m.fecha || '').slice(0, 4))}</label>
+    <label>Bloque de la regla 50/30/20<select id="eB"></select></label>
   </div>
-  <div class="actions">${nuevo ? '' : '<button class="btn danger left" id="eDel">Eliminar</button><button class="btn ghost" id="eRule" title="Guarda el movimiento y crea una regla con su concepto">Guardar y crear regla</button>'}<button class="btn ghost" id="eX">Cancelar</button><button class="btn primary" id="eOk">Guardar</button></div>`,
+  <div class="actions">${nuevo ? '' : `<button class="btn danger left" id="eDel">Eliminar</button><button class="btn ghost" id="eDiv">✂︎ ${m.splitId ? 'Editar división' : 'Dividir'}</button>${m.splitId ? '' : '<button class="btn ghost" id="eRule" title="Guarda el movimiento y crea una regla con su concepto">Guardar y crear regla</button>'}`}<button class="btn ghost" id="eX">Cancelar</button><button class="btn primary" id="eOk">Guardar</button></div>`,
     (s, close) => {
+      const pintaBloque = () => {
+        const sub = $('#eS', s).value; const g = sub ? C.grupoDeSubgrupo(D(), sub) : null; const el = $('#eB', s); const act = el.options.length ? el.value : m.bloque || '';
+        const aplica = !!g && !C.FUERA_BALANCE.has(g) && (g !== 'ING' || sub === C.SUB.PRE);
+        const auto = aplica ? C.BLOQUES[C.bloqueAuto(C.cfgRegla(D()), { subgrupo: sub, concepto2: $('#eC2', s).value })] || 'sin asignar' : sub ? 'no aplica' : 'según subgrupo';
+        el.disabled = !aplica; el.innerHTML = `<option value="">Automático (${auto})</option>${Object.entries(C.BLOQUES).map(([k, n]) => `<option value="${k}" ${aplica && k === act ? 'selected' : ''}>${n}</option>`).join('')}`;
+      };
+      pintaBloque(); $('#eS', s).addEventListener('change', pintaBloque); $('#eC2', s).addEventListener('input', pintaBloque);
       $('#eS', s).onchange = () => { if (!$('#eMM', s).value && $('#eF', s).value) { const r = C.matchRule(D(), { concepto: $('#eC', s).value, movimiento: $('#eM', s).value }); const d = C.mesAnioPorDefecto($('#eF', s).value, r?.mesSiguiente); $('#eMM', s).value = `${d.anio}-${String(d.mes).padStart(2, '0')}`; } };
       $('#eX', s).onclick = () => close();
       const read = () => {
-        const sub = $('#eS', s).value || null;
-        return { ...m, fecha: $('#eF', s).value, fvalor: $('#eFV', s).value || $('#eF', s).value, concepto: $('#eC', s).value.trim(), movimiento: $('#eM', s).value.trim(), importe: Math.round(parseFloat($('#eI', s).value || 0) * 100) / 100, divisa: $('#eD', s).value || 'EUR', concepto2: $('#eC2', s).value.trim(), subgrupo: sub, grupo: sub ? C.grupoDeSubgrupo(D(), sub) : null, mes: $('#eMM', s).value ? +$('#eMM', s).value.slice(5) : null, anio: $('#eMM', s).value ? +$('#eMM', s).value.slice(0, 4) : null, ...($('#eNR', s)?.checked ? { noRepetido: true } : {}) };
+        const sub = $('#eS', s).value || null; const { bloque: _b, ...m0 } = m; const blq = $('#eB', s).value;
+        return { ...m0, ...(blq ? { bloque: blq } : {}), fecha: $('#eF', s).value, fvalor: $('#eFV', s).value || $('#eF', s).value, concepto: $('#eC', s).value.trim(), movimiento: $('#eM', s).value.trim(), importe: Math.round(parseFloat($('#eI', s).value || 0) * 100) / 100, divisa: $('#eD', s).value || 'EUR', concepto2: $('#eC2', s).value.trim(), subgrupo: sub, grupo: sub ? C.grupoDeSubgrupo(D(), sub) : null, mes: $('#eMM', s).value ? +$('#eMM', s).value.slice(5) : null, anio: $('#eMM', s).value ? +$('#eMM', s).value.slice(0, 4) : null, ...($('#eNR', s)?.checked ? { noRepetido: true } : {}) };
       };
       $('#eOk', s).onclick = async () => {
         const v = read(); if (!v.fecha) return alert('Indica la fecha');
         const L = D().movimientos; const i = L.findIndex(x => x.id === v.id); if (i >= 0) L[i] = v; else L.push(v);
+        partesDe(v).forEach(p => { for (const k of ['fecha', 'fvalor', 'concepto', 'movimiento', 'divisa', 'noRepetido']) if (v[k] !== undefined) p[k] = v[k]; });
         await Store.commit(nuevo ? 'Nuevo movimiento' : 'Editar movimiento'); close(); toast('Guardado');
       };
       if (!nuevo) {
-        $('#eDel', s).onclick = async () => { if (await confirmDlg('Eliminar movimiento', `${esc(m.concepto)} · ${eur(m.importe)}`, 'Eliminar', true)) { D().movimientos = D().movimientos.filter(x => x.id !== m.id); await Store.commit('Eliminar movimiento'); close(); toast('Eliminado'); } };
-        $('#eRule', s).onclick = async () => {
+        $('#eDiv', s).onclick = async () => {
+          if (m.splitId) { close(); return dividirMov(m.id); }
+          const v = read(); if (!v.fecha) return alert('Indica la fecha');
+          if (Math.abs(v.importe) < 0.02) return alert('El importe es demasiado pequeño para dividirlo.');
+          const L = D().movimientos; const i = L.findIndex(x => x.id === v.id); const cambia = JSON.stringify(L[i]) !== JSON.stringify({ ...L[i], ...v });
+          if (cambia) { L[i] = v; await Store.commit('Editar movimiento'); }
+          close(); dividirMov(v.id);
+        };
+        if (m.splitId) $('#eDel', s).onclick = async () => { if (await confirmDlg('Eliminar movimiento dividido', `Se eliminan <b>todas las partes</b> (${partesDe(m).length}) del movimiento de ${impDiv({ ...m, importe: m.splitTotal })}. Para quitar solo una parte, usa Editar división.`, 'Eliminar todas', true)) { D().movimientos = D().movimientos.filter(x => x.splitId !== m.splitId); await Store.commit('Eliminar movimiento dividido'); close(); toast('Eliminado'); } };
+        else $('#eDel', s).onclick = async () => { if (await confirmDlg('Eliminar movimiento', `${esc(m.concepto)} · ${eur(m.importe)}`, 'Eliminar', true)) { D().movimientos = D().movimientos.filter(x => x.id !== m.id); await Store.commit('Eliminar movimiento'); close(); toast('Eliminado'); } };
+        $('#eRule', s) && ($('#eRule', s).onclick = async () => {
           const v = read(); if (!v.fecha) return alert('Indica la fecha');
           const L = D().movimientos; const i = L.findIndex(x => x.id === v.id); if (i >= 0) L[i] = v; else L.push(v);
           await Store.commit('Editar movimiento'); close(); toast('Movimiento guardado');
           editarRegla(null, { patron: v.concepto || v.movimiento, tipo: 'exacto', grupo: v.grupo, subgrupo: v.subgrupo, mesSiguiente: false });
-        };
+        });
       }
     });
 }
@@ -333,7 +451,8 @@ async function importarExtracto(file) {
       <div class="r1"><input type="checkbox" class="inc" ${m._inc ? 'checked' : ''} aria-label="Importar"><span class="imp num ${cls(m.importe)}">${impDiv(m)}</span><span class="t">${esc(m.concepto)}</span><span class="mv muted">${esc(m.movimiento)}</span></div>
       <div class="r2">${m._rep ? `<button class="tag bad rflag" title="${m._repId ? 'Ver el movimiento que ya existe' : 'Repetido dentro de este mismo fichero'}">R · ${m._repId ? 'ya existe' : 'repetido en el fichero'}</button>` : '<span class="tag ok">Nuevo</span>'}<span class="tag ftag" title="Fecha del movimiento">${fecha(m.fecha)}</span><span class="obs muted">${esc(m.observaciones || '')}</span></div>
       <input type="text" class="c2" placeholder="Concepto 2 (de dónde viene)"><div class="aviso"></div>
-      <div class="r4">${subgrupoSelect('s' + i, m.subgrupo).replace('<select', '<select class="sg"')}${mesSelect('class="mm" aria-label="Año Mes"', mm, +m.fecha.slice(0, 4))}</div></div>`; }).join('')}</div>
+      <div class="r4">${subgrupoSelect('s' + i, m.subgrupo).replace('<select', '<select class="sg"')}${mesSelect('class="mm" aria-label="Año Mes"', mm, +m.fecha.slice(0, 4))}</div><div class="sp-host hidden"></div>
+      <div class="r5b"><button type="button" class="chip dv">✂︎ Dividir en varias categorías</button></div></div>`; }).join('')}</div>
     <div class="actions"><button class="btn ghost" id="iX">Cancelar</button><button class="btn primary" id="iOk">Importar seleccionados</button></div>
     <button class="imp-min-bar" id="iMax">⬆︎ Importación en curso · ${nuevos.length} movimientos · Abrir</button>`;
   document.body.appendChild(impPanel); document.body.classList.add('with-panel');
@@ -351,6 +470,17 @@ async function importarExtracto(file) {
       el.classList.toggle('se', C.grupoDeSubgrupo(D(), e.target.value) === 'SE');
       if (!$('.mm', el).value) { const r = C.matchRule(D(), m); const d = C.mesAnioPorDefecto(m.fecha, r?.mesSiguiente); $('.mm', el).value = `${d.anio}-${String(d.mes).padStart(2, '0')}`; }
     };
+    $('.dv', el).onclick = () => {
+      const host = $('.sp-host', el);
+      if (m._ed) { m._ed = null; host.innerHTML = ''; }
+      else {
+        m._ed = editorPartes(host, { mov: m, partes: partesIniciales(m, $('.c2', el).value, $('.sg', el).value, $('.mm', el).value || m.fecha.slice(0, 7)), onChange: () => { if (validando) revalidar(); } });
+        if (!m._rep) { $('.inc', el).checked = true; count(); }   // un repetido no se marca solo
+      }
+      host.classList.toggle('hidden', !m._ed); $('.c2', el).classList.toggle('hidden', !!m._ed); $('.r4', el).classList.toggle('hidden', !!m._ed);
+      $('.dv', el).textContent = m._ed ? '↩︎ Quitar división' : '✂︎ Dividir en varias categorías';
+      if (validando) revalidar();
+    };
     const rf = $('.rflag', el);
     if (rf) rf.onclick = () => {
       // Mostrar en la lista de la izquierda el movimiento que ya existe
@@ -366,6 +496,13 @@ async function importarExtracto(file) {
   $('#iX', s).onclick = async () => { if (await confirmDlg('Cancelar importación', 'No se guardará ningún movimiento de este fichero.', 'Descartar', true)) cerrarPanel(); };
   // Marca en rojo los campos obligatorios vacíos de las filas seleccionadas
   const faltan = (el) => {
+    const ed = nuevos[+el.dataset.i]._ed;
+    if (ed) {
+      const sel = $('.inc', el).checked; const r = sel ? ed.comprobar() : { malas: 0, cuadra: true }; const mal = !!r.malas || !r.cuadra;
+      el.classList.toggle('falta', mal);
+      $('.aviso', el).textContent = mal ? [r.malas && 'Falta completar alguna parte', !r.cuadra && 'Las partes no suman el importe original'].filter(Boolean).join('. ') : '';
+      return mal;
+    }
     const f = { sg: !$('.sg', el).value, mm: !$('.mm', el).value, c2: !$('.c2', el).value.trim() };
     const sel = $('.inc', el).checked;
     Object.entries(f).forEach(([k, v]) => $('.' + k, el).classList.toggle('campo-falta', sel && v));
@@ -396,7 +533,8 @@ async function importarExtracto(file) {
     $$('#impList .mov', s).forEach(el => {
       const m = nuevos[+el.dataset.i]; if (!$('.inc', el).checked) return;
       const sub = $('.sg', el).value || null; const mm = $('.mm', el).value;
-      D().movimientos.push({ id: m.id, fecha: m.fecha, fvalor: m.fvalor, concepto: m.concepto, movimiento: m.movimiento, importe: m.importe, divisa: m.divisa, observaciones: m.observaciones || '', concepto2: $('.c2', el).value.trim(), subgrupo: sub, grupo: sub ? C.grupoDeSubgrupo(D(), sub) : null, mes: mm ? +mm.slice(5) : null, anio: mm ? +mm.slice(0, 4) : null });
+      const mov = { id: m.id, fecha: m.fecha, fvalor: m.fvalor, concepto: m.concepto, movimiento: m.movimiento, importe: m.importe, divisa: m.divisa, observaciones: m.observaciones || '', concepto2: $('.c2', el).value.trim(), subgrupo: sub, grupo: sub ? C.grupoDeSubgrupo(D(), sub) : null, mes: mm ? +mm.slice(5) : null, anio: mm ? +mm.slice(0, 4) : null };
+      D().movimientos.push(...(m._ed ? m._ed.movimientos(mov) : [mov]));
       n++;
     });
     cerrarPanel(); state.mv = { ...state.mv, q: '', estado: '', limit: 60 };
@@ -411,19 +549,19 @@ function exportarExcel(list, rep) {
   if (!list.length) return toast('No hay movimientos que exportar con estos filtros');
   const X = window.XLSX;
   const fechaXL = (iso) => { if (!iso) return null; const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); };
-  const cab = ['Fecha', 'F.Valor', 'Concepto', 'Movimiento', 'Importe', 'Divisa', 'Concepto2', 'Grupo', 'SubGrupo', 'Mes', 'Año', 'DateID', 'REPETIDO', 'Observaciones'];
+  const cab = ['Fecha', 'F.Valor', 'Concepto', 'Movimiento', 'Importe', 'Divisa', 'Concepto2', 'Grupo', 'SubGrupo', 'Mes', 'Año', 'DateID', 'REPETIDO', 'Observaciones', 'Importe original'];
   const filas = [...list].sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '')).map(m => [
     fechaXL(m.fecha), fechaXL(m.fvalor || m.fecha), m.concepto || '', m.movimiento || '', m.importe, m.divisa || 'EUR', m.concepto2 || '',
     GRUPO_EXCEL[m.grupo] || '', m.subgrupo || '', m.mes ? C.MESES[m.mes - 1] : '', m.anio || '',
-    m.anio && m.mes ? new Date(m.anio, m.mes - 1, 1) : null, rep.has(m.id) ? 'R' : '', m.observaciones || ''
+    m.anio && m.mes ? new Date(m.anio, m.mes - 1, 1) : null, rep.has(m.id) ? 'R' : '', m.observaciones || '', m.splitId ? m.splitTotal : null
   ]);
   const ws = X.utils.aoa_to_sheet([cab, ...filas], { cellDates: true });
   // formatos: fechas dd/mm/aaaa e importe con 2 decimales
   for (let r = 1; r <= filas.length; r++) {
     for (const c of [0, 1, 11]) { const ref = X.utils.encode_cell({ r, c }); if (ws[ref]) { ws[ref].t = 'd'; ws[ref].z = 'dd/mm/yyyy'; } }
-    const ri = X.utils.encode_cell({ r, c: 4 }); if (ws[ri]) ws[ri].z = '#,##0.00';
+    for (const c of [4, 14]) { const ri = X.utils.encode_cell({ r, c }); if (ws[ri]) ws[ri].z = '#,##0.00'; }
   }
-  ws['!cols'] = [11, 11, 32, 32, 11, 7, 30, 18, 28, 11, 6, 11, 9, 40].map(w => ({ wch: w }));
+  ws['!cols'] = [11, 11, 32, 32, 11, 7, 30, 18, 28, 11, 6, 11, 9, 40, 14].map(w => ({ wch: w }));
   ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: filas.length, c: cab.length - 1 } }) };
   const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, 'Extraciones');
   const out = X.write(wb, { bookType: 'xlsx', type: 'array', cellDates: true });
@@ -455,7 +593,11 @@ async function editarRegla(idx, preset) {
     });
 }
 
+const selBloque = (attrs, v, vacio) => `<select ${attrs} aria-label="Bloque">${vacio && !v ? '<option value="">— Sin asignar —</option>' : ''}${Object.entries(C.BLOQUES).map(([k, n]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
+const filaExc = (e) => `<div class="it r5-exc">${`<select class="x-sub" aria-label="Subgrupo">${C.subsRegla(D()).map(s => `<option ${s === e.sub ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`}<input type="text" class="x-txt" placeholder="Texto del Concepto 2" value="${esc(e.texto)}" aria-label="Texto del Concepto 2">${selBloque('class="x-blq"', e.bloque)}<button class="btn danger x-del" aria-label="Quitar excepción">✕</button></div>`;
+
 function renderAjustes(main) {
+  const rg = C.cfgRegla(D());
   const s = Store.sync || {}; const aj = D().ajustes;
   main.innerHTML = `
   <div class="card"><h2>☁️ Sincronización con GitHub</h2><p class="sub">Tus datos se guardan como <code>data.json</code> en un repositorio <b>privado</b> tuyo. El token se guarda cifrado con tu PIN.</p>
@@ -477,6 +619,15 @@ function renderAjustes(main) {
   <details class="card" style="margin-top:14px"><summary>🗂️ Grupos y subgrupos</summary>
     ${Object.entries(C.GRUPOS).map(([g, n]) => `<h3 style="margin-top:12px">${n}</h3><div class="chips">${(D().catalogo[g] || []).map(sb => `<button class="chip" data-g="${g}" data-s="${esc(sb)}"><span class="sw" style="background:${colorSub(D(), sb)}"></span>${esc(sb)} ✎</button>`).join('')}<button class="chip on" data-add="${g}">＋ Añadir</button></div>`).join('')}
     <p class="small muted" style="margin-top:10px">Renombrar un subgrupo actualiza también tus movimientos, reglas y préstamos.</p></details>
+
+  <details class="card" style="margin-top:14px" id="r5Aj" ${state.r5Aj ? 'open' : ''}><summary>⚖️ Regla 50/30/20</summary>
+    <p class="sub">Qué parte de tu ingreso va a cada bloque y a cuál pertenece cada subgrupo.</p>
+    <div class="form"><div class="row3">${['N', 'D', 'A'].map(k => `<label>${C.BLOQUES[k]} (%)<input type="number" min="0" max="100" step="1" data-obj="${k}" value="${rg.obj[k]}"></label>`).join('')}</div>
+      <label>Avisar en ámbar al llegar a este % del límite<input type="number" min="50" max="100" step="1" id="r5Av" value="${rg.aviso}"></label></div>
+    <h3 style="margin-top:16px">Bloque de cada subgrupo</h3><div class="list r5-asig">${C.subsRegla(D()).map(sb => `<div class="it"><span class="grow">${esc(sb)}</span>${selBloque(`data-asig="${esc(sb)}"`, C.bloqueSub(rg, sb), true)}</div>`).join('')}</div>
+    <h3 style="margin-top:16px">Excepciones por Concepto 2</h3><p class="sub">Si el Concepto 2 contiene el texto, manda la excepción. Ejemplo: Bicimad y Metrobus son Necesidades.</p>
+    <div class="list" id="r5Ex">${rg.exc.map(filaExc).join('')}</div>
+    <div class="actions"><button class="btn ghost left" id="r5Add">＋ Excepción</button><button class="btn primary" id="r5Ok">Guardar regla</button></div></details>
 
   <details class="card" style="margin-top:14px"><summary>📚 Histórico manual (años sin movimientos)</summary>
     <p class="sub">Totales anuales con signo (gastos en negativo), como en tu hoja Gasto Anual (W:Y).</p>
@@ -532,9 +683,24 @@ function renderAjustes(main) {
     const n = prompt(`Renombrar "${old}" (${usados} movimientos).\nDeja vacío para eliminarlo (solo si no se usa).`, old);
     if (n === null || n === old) return;
     if (!n.trim()) { if (usados) return alert('No se puede eliminar: tiene movimientos.'); D().catalogo[g] = D().catalogo[g].filter(x => x !== old); }
-    else { const nn = n.trim(); D().catalogo[g] = D().catalogo[g].map(x => x === old ? nn : x); D().movimientos.forEach(m => { if (m.subgrupo === old) m.subgrupo = nn; }); D().reglas.forEach(r => { if (r.subgrupo === old) r.subgrupo = nn; }); (D().prestamos || []).forEach(p => { if (p.subgrupo === old) p.subgrupo = nn; }); }
+    else { const nn = n.trim(); D().catalogo[g] = D().catalogo[g].map(x => x === old ? nn : x); D().movimientos.forEach(m => { if (m.subgrupo === old) m.subgrupo = nn; }); D().reglas.forEach(r => { if (r.subgrupo === old) r.subgrupo = nn; }); (D().prestamos || []).forEach(p => { if (p.subgrupo === old) p.subgrupo = nn; });
+      const b = C.bloqueSub(rg, old); const asig = { ...rg.asig }; delete asig[old]; if (b) asig[nn] = b;
+      D().regla503020 = { obj: rg.obj, aviso: rg.aviso, asig, exc: rg.exc.map(e => e.sub === old ? { ...e, sub: nn } : e) }; }
     await Store.commit('Catálogo');
   });
+
+  // Regla 50/30/20
+  $('#r5Aj', main).ontoggle = (e) => { state.r5Aj = e.target.open; };
+  const enlazaExc = () => $$('#r5Ex .x-del', main).forEach(b => b.onclick = () => b.closest('.it').remove()); enlazaExc();
+  $('#r5Add', main).onclick = () => { $('#r5Ex', main).insertAdjacentHTML('beforeend', filaExc({ sub: C.SUB.EFE, texto: '', bloque: 'N' })); enlazaExc(); };
+  $('#r5Ok', main).onclick = async () => {
+    const obj = Object.fromEntries($$('[data-obj]', main).map(i => [i.dataset.obj, +i.value || 0])); const suma = obj.N + obj.D + obj.A;
+    if (Math.abs(suma - 100) > 0.001) return alert(`Los tres porcentajes tienen que sumar 100 (ahora suman ${suma}).`);
+    const aviso = +$('#r5Av', main).value; if (!(aviso >= 50 && aviso <= 100)) return alert('El aviso en ámbar tiene que estar entre 50 y 100.');
+    D().regla503020 = { obj, aviso, asig: Object.fromEntries($$('[data-asig]', main).filter(x => x.value).map(x => [x.dataset.asig, x.value])),
+      exc: $$('#r5Ex .it', main).map(x => ({ sub: $('.x-sub', x).value, texto: $('.x-txt', x).value.trim(), bloque: $('.x-blq', x).value })).filter(x => x.texto) };
+    await Store.commit('Regla 50/30/20'); toast('Regla guardada');
+  };
 
   // Histórico
   $('#hAdd', main).onclick = () => { const ys = (D().historico || []).map(h => h.anio); (D().historico ||= []).push({ anio: ys.length ? Math.max(...ys) + 1 : new Date().getFullYear() - 1, ingreso: 0, preahorro: 0, gmf: 0, efectivo: 0, gaf: 0, gex: 0 }); render(); };

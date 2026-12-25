@@ -51,12 +51,25 @@ export const claveBase = (m) => { const f = [m.fecha || '', m.fvalor || m.fecha 
 export const mismoMovimiento = (a, b) => claveBase(a) === claveBase(b) && compatibles(a.concepto, b.concepto) && compatibles(a.movimiento, b.movimiento);
 export const claveRepetido = claveBase;
 
+/** Junta las partes de cada movimiento dividido en un único movimiento "virtual" con el importe original del banco. */
+export function originales(movs) {
+  const porDiv = new Map(), out = [];
+  for (const m of movs) {
+    if (!m.splitId) { out.push(m); continue; }
+    const v = porDiv.get(m.splitId);
+    if (v) { v.ids.push(m.id); v.noRepetido ||= m.noRepetido; continue; }
+    const nv = { ...m, importe: m.splitTotal, ids: [m.id] }; porDiv.set(m.splitId, nv); out.push(nv);
+  }
+  return out;
+}
+
 /** Set de ids marcados como posibles repetidos (todas las apariciones salvo la primera). */
 export function repetidos(movs) {
+  movs = originales(movs);
   const grupos = new Map(), rep = new Set();
   for (const m of movs) {
     const k = claveBase(m); const prev = grupos.get(k) || [];
-    if (prev.some(p => mismoMovimiento(p, m))) { if (!m.noRepetido) rep.add(m.id); }
+    if (prev.some(p => mismoMovimiento(p, m))) { if (!m.noRepetido) (m.ids || [m.id]).forEach(id => rep.add(id)); }
     else prev.push(m);
     grupos.set(k, prev);
   }
@@ -67,7 +80,7 @@ export function repetidos(movs) {
  *  (cada existente solo se empareja una vez), 'lote' si se repite dentro del propio fichero, o null. */
 export function emparejarImportacion(existentes, nuevos) {
   const pool = new Map();
-  existentes.forEach(m => { const k = claveBase(m); (pool.get(k) || pool.set(k, []).get(k)).push(m); });
+  originales(existentes).forEach(m => { const k = claveBase(m); (pool.get(k) || pool.set(k, []).get(k)).push(m); });
   const vistos = [];
   return nuevos.map(n => {
     const lista = pool.get(claveBase(n)) || [];
@@ -155,7 +168,7 @@ export function estadoPrestamo(data, p) {
   const desde = p.inicioMovs || '0000-00';
   const pagos = data.movimientos.filter(m => m.subgrupo === p.subgrupo && m.importe < 0 && m.anio && `${m.anio}-${String(m.mes).padStart(2, '0')}` >= desde);
   const pagadoMovs = -pagos.reduce((s, m) => s + m.importe, 0);
-  const cuotasPagadas = (p.cuotasPrevias || 0) + pagos.length;
+  const cuotasPagadas = (p.cuotasPrevias || 0) + new Set(pagos.map(m => m.splitId || m.id)).size;
   const cuadro = p.cuadro || [];
   const restantes = cuadro.slice(Math.min(cuotasPagadas, cuadro.length));
   const pendiente = restantes.reduce((s, c) => s + (c.letra || 0), 0);
@@ -183,4 +196,61 @@ export function cuadroFrances(capital, tinAnual, nCuotas, primeraFecha) {
     m++; if (m > 12) { m = 1; y++; }
   }
   return out;
+}
+
+/* ======================= REGLA 50/30/20 ======================= */
+export const BLOQUES = { N: 'Necesidades', D: 'Deseos', A: 'Ahorro e inversión', X: 'No contar' };
+const sinTildes = (s) => norm(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+// Asignación acordada por subgrupo (se puede cambiar en Ajustes → Regla 50/30/20)
+const ASIG_DEF = Object.fromEntries([
+  ['N', ['Hipoteca', 'Comunidad + Agua', 'Internet+Teléfono', 'Luz', 'Gas', 'Compra', 'Garaje', 'Gasolina', 'Declaración de la renta', 'IBI casa', 'ITV moto', 'IVTM moto', 'Revisión moto', 'Seguro casa', 'Seguro Moto']],
+  ['D', ['Gastos varios (efectivo)', 'Amazon Premium/Netflix/Spotify', 'Caza', 'Cuero', 'Entrenamiento', 'Piscina Tiedra', 'SWING/Armo/Balboa', 'Wikiloc', 'Gasto Extra', 'Gastos Extra']],
+  ['A', ['Preahorro']]
+].flatMap(([b, l]) => l.map(s => [sinTildes(s), b])));
+const EXC_DEF = ['Bicimad', 'Metrobus'].map(texto => ({ sub: SUB.EFE, texto, bloque: 'N' }));
+
+/** Configuración vigente: lo guardado por el usuario sobre los valores por defecto. No modifica los datos. */
+export function cfgRegla(data) {
+  const r = data.regla503020 || {};
+  return { obj: { N: 50, D: 30, A: 20, ...(r.obj || {}) }, aviso: r.aviso ?? 90, asig: r.asig || {}, exc: r.exc || EXC_DEF };
+}
+export const bloqueSub = (cfg, sub) => cfg.asig[sub] || ASIG_DEF[sinTildes(sub)] || null;
+/** Subgrupos que entran en la regla: todos los gastos y el preahorro (el salario y el dinero extra son la base). */
+export const subsRegla = (data) => [...['GMF', 'GAF', 'GEX'].flatMap(g => data.catalogo[g] || []), SUB.PRE];
+/** Bloque automático: 1º excepción por texto del Concepto 2, 2º asignación del subgrupo. */
+export function bloqueAuto(cfg, m) {
+  const c2 = sinTildes(m.concepto2);
+  const e = cfg.exc.find(x => x.sub === m.subgrupo && x.texto && c2.includes(sinTildes(x.texto)));
+  return e ? e.bloque : bloqueSub(cfg, m.subgrupo);
+}
+/** Bloque de un movimiento: manda el elegido a mano en el propio movimiento. '?' = subgrupo sin asignar. */
+export const bloqueDe = (cfg, m) => m.bloque || bloqueAuto(cfg, m) || '?';
+const enRegla = (m) => valido(m) && !FUERA_BALANCE.has(m.grupo) && (m.grupo !== 'ING' || m.subgrupo === SUB.PRE);
+
+/** Real frente a teórico de un periodo. Gastos en positivo; los abonos de un subgrupo restan dentro de su bloque. */
+export function regla(data, anio, meses) {
+  const cfg = cfgRegla(data), set = new Set(meses);
+  const t = { N: 0, D: 0, A: 0, X: 0, '?': 0 }, det = { N: {}, D: {}, A: {}, X: {}, '?': {} };
+  let ingreso = 0, hay = false;
+  for (const m of data.movimientos) {
+    if (m.anio !== anio || !set.has(m.mes) || !valido(m)) continue;
+    if (m.subgrupo === SUB.SAL || m.subgrupo === SUB.EXT) { if (m.grupo === 'ING') { ingreso += m.importe; hay = true; } continue; }
+    if (!enRegla(m)) continue;
+    hay = true;
+    const b = bloqueDe(cfg, m); t[b] -= m.importe;
+    const d = (det[b][m.subgrupo] ||= { sub: m.subgrupo, v: 0, movs: [] }); d.v -= m.importe; d.movs.push(m);
+  }
+  ingreso = r2(ingreso);
+  const inversion = r2(t.A), sobrante = r2(ingreso - t.N - t.D - t.A - t.X - t['?']);
+  const base = ingreso > 0 ? ingreso : 0;
+  const fila = (k, real) => {
+    const lim = base * cfg.obj[k] / 100, p = base ? real / base : null; let estado = 'nd';
+    const c = (x) => Math.round(x * 100);
+    if (base) estado = k === 'A'
+      ? (c(real) < c(lim) ? 'mal' : c(real) < c(lim * (2 - cfg.aviso / 100)) ? 'ojo' : 'ok')   // al revés: avisa si no llegas
+      : (c(real) > c(lim) ? 'mal' : c(real) >= c(lim * cfg.aviso / 100) && c(real) > 0 ? 'ojo' : 'ok');
+    return { k, real: r2(real), lim: r2(lim), obj: cfg.obj[k], p, estado };
+  };
+  const lista = (b) => Object.values(det[b]).sort((x, y) => y.v - x.v);
+  return { cfg, hay, ingreso, inversion, sobrante, N: fila('N', t.N), D: fila('D', t.D), A: fila('A', inversion + sobrante), noContar: r2(t.X), sinAsignar: r2(t['?']), det: { N: lista('N'), D: lista('D'), A: lista('A'), X: lista('X'), '?': lista('?') } };
 }
